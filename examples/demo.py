@@ -1,7 +1,7 @@
 """End-to-end smoke test: start the server over stdio and call every tool.
 
 Run with:
-    uv run python examples/smoke.py
+    uv run python examples/demo.py
 """
 
 from __future__ import annotations

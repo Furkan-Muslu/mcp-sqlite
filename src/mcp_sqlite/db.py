@@ -11,7 +11,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 # Statements that are allowed when the server is in read-only mode.
 _READ_ONLY_PREFIXES = ("select", "with", "explain", "pragma")
@@ -81,10 +81,93 @@ def _strip_sql_comments(sql: str) -> str:
     return "".join(out)
 
 
-def _first_keyword(sql: str) -> str:
+def first_keyword(sql: str) -> str:
+    """Return the leading SQL keyword, ignoring comments and leading parentheses."""
     cleaned = _strip_sql_comments(sql).strip().lstrip("(")
     match = re.match(r"[A-Za-z]+", cleaned)
     return match.group(0).lower() if match else ""
+
+# Statements that modify data or schema, used to catch writes hidden behind WITH.
+_WRITE_KEYWORDS = ("insert", "update", "delete", "replace", "create", "drop", "alter")
+
+
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def _skip_balanced(text: str, i: int) -> int:
+    """Given text[i] == '(', return the index just after its matching ')'."""
+    depth = 0
+    while i < len(text):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def _with_contains_write(sql: str) -> bool:
+    """True when a WITH statement's main statement is data-modifying.
+
+    Walks the CTE definitions properly (name, optional column list, AS,
+    optional MATERIALIZED, parenthesised body, comma) and inspects only the
+    statement that follows them, so a column named like a keyword does not
+    trigger a false positive.
+    """
+    cleaned = _strip_sql_comments(sql)
+    # Strip string literals so keywords inside them do not count.
+    cleaned = re.sub(r"'(?:''|[^'])*'", "''", cleaned)
+
+    i = _skip_ws(cleaned, 0)
+    # Skip the leading WITH keyword.
+    match = re.match(r"with\b", cleaned[i:], re.IGNORECASE)
+    if not match:
+        return False
+    i = _skip_ws(cleaned, i + match.end())
+    # WITH RECURSIVE
+    match = re.match(r"recursive\b", cleaned[i:], re.IGNORECASE)
+    if match:
+        i = _skip_ws(cleaned, i + match.end())
+
+    while i < len(cleaned):
+        # CTE name (quoted or bare)
+        if cleaned[i] in ('"', "`", "["):
+            closer = {"[": "]"}.get(cleaned[i], cleaned[i])
+            end = cleaned.find(closer, i + 1)
+            i = len(cleaned) if end == -1 else end + 1
+        else:
+            match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", cleaned[i:])
+            if not match:
+                break
+            i += match.end()
+        i = _skip_ws(cleaned, i)
+        # Optional column list
+        if i < len(cleaned) and cleaned[i] == "(":
+            i = _skip_ws(cleaned, _skip_balanced(cleaned, i))
+        # AS [NOT] MATERIALIZED
+        match = re.match(r"as\b", cleaned[i:], re.IGNORECASE)
+        if not match:
+            break
+        i = _skip_ws(cleaned, i + match.end())
+        match = re.match(r"(?:not\s+)?materialized\b", cleaned[i:], re.IGNORECASE)
+        if match:
+            i = _skip_ws(cleaned, i + match.end())
+        # CTE body
+        if i < len(cleaned) and cleaned[i] == "(":
+            i = _skip_ws(cleaned, _skip_balanced(cleaned, i))
+        # Another CTE follows after a comma; otherwise the main statement starts.
+        if i < len(cleaned) and cleaned[i] == ",":
+            i = _skip_ws(cleaned, i + 1)
+            continue
+        break
+
+    match = re.match(r"[A-Za-z]+", cleaned[i:])
+    return bool(match and match.group(0).lower() in _WRITE_KEYWORDS)
 
 
 def _has_multiple_statements(sql: str) -> bool:
@@ -131,13 +214,18 @@ def validate_sql(sql: str, *, allow_write: bool = False) -> str:
         raise QueryError("SQL statement is empty.")
     if _has_multiple_statements(sql):
         raise QueryError("Only a single SQL statement is allowed per call.")
-    keyword = _first_keyword(sql)
+    keyword = first_keyword(sql)
     allowed = _READ_ONLY_PREFIXES + (_WRITE_PREFIXES if allow_write else ())
     if keyword not in allowed:
         mode = "read-only" if not allow_write else "read/write"
         raise QueryError(
             f"Statement '{keyword or '?'}' is not allowed in {mode} mode. "
             f"Allowed: {', '.join(sorted(set(allowed)))}."
+        )
+    if keyword == "with" and not allow_write and _with_contains_write(sql):
+        raise QueryError(
+            "WITH statements may only read in read-only mode; "
+            "data-modifying statements are not allowed."
         )
     match = _SINGLE_STATEMENT.match(sql)
     assert match is not None
@@ -150,8 +238,8 @@ def connect(db_path: str | Path, *, read_only: bool = True) -> sqlite3.Connectio
     if not path.exists():
         raise QueryError(f"Database file not found: {path}")
     if read_only:
-        uri = f"file:{path.as_posix()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+        # as_uri() percent-encodes spaces and special characters correctly.
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, check_same_thread=False)
     else:
         conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -174,9 +262,13 @@ def list_tables(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [{"name": r["name"], "type": r["type"]} for r in cur.fetchall()]
 
 
+def table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    """True when a table or view with this exact name exists (no table scan)."""
+    return table in {t["name"] for t in list_tables(conn)}
+
+
 def describe_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
-    tables = {t["name"] for t in list_tables(conn)}
-    if table not in tables:
+    if not table_exists(conn, table):
         raise QueryError(f"Unknown table or view: {table}")
     cur = conn.execute(f"PRAGMA table_info({quote_identifier(table)})")
     columns = [

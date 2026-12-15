@@ -15,13 +15,15 @@ a single-file, dependency-light server you can point at any `.sqlite` / `.db` fi
 
 - **Read-only by default.** The database is opened with SQLite's own `mode=ro` URI,
   and a statement allow-list rejects anything that is not `SELECT`, `WITH`, `EXPLAIN`
-  or `PRAGMA`. Writes are opt-in (`--allow-write` / `MCP_SQLITE_READONLY=0`).
+  or `PRAGMA`. A `WITH` statement that ends in `INSERT`, `UPDATE`, `DELETE` or
+  `REPLACE` is rejected too. Writes are opt-in (`--allow-write` / `MCP_SQLITE_READONLY=0`).
 - **Schema-first workflow.** Tools for listing tables, describing columns and
   sampling rows let the model learn the schema before it writes SQL.
 - **One statement per call.** Multi-statement SQL and comment-hidden statements are
   rejected before they reach SQLite.
 - **Bounded output.** Results are capped (`--max-rows`, default 200) and report
-  `truncated: true` when the cap was hit.
+  `truncated: true` when the cap was hit. A per-call `max_rows` argument can lower
+  the cap but never raise it above the server limit.
 - **No extra dependencies.** Just the official `mcp` SDK and the Python standard
   library (`sqlite3`).
 
@@ -94,10 +96,10 @@ Restart Codex after editing `config.toml`; the server appears in its MCP tool li
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--db PATH` | `$MCP_SQLITE_DB` | SQLite database file |
-| `--read-only` | on | Force read-only mode |
+| `--db PATH` | `$MCP_SQLITE_DB` (or `$SQLITE_DB_PATH`) | SQLite database file |
+| `--read-only` | on | Force read-only mode (`MCP_SQLITE_READONLY=0` turns it off) |
 | `--allow-write` | off | Allow `INSERT/UPDATE/DELETE/CREATE/DROP/ALTER/REPLACE` |
-| `--max-rows N` | 200 | Row cap per query |
+| `--max-rows N` | 200 | Server-wide row cap per query |
 
 ## Tools
 
@@ -133,7 +135,7 @@ tool result.
 
 ```bash
 uv sync
-uv run pytest -q          # 14 tests
+uv run pytest -q          # 27 tests
 uv run python examples/demo.py   # end-to-end stdio smoke test
 ```
 
@@ -233,10 +235,10 @@ MCP_SQLITE_DB = "C:\\veritabani\\dosyasi.sqlite"
 
 | Bayrak | Varsayılan | Açıklama |
 | --- | --- | --- |
-| `--db YOL` | `$MCP_SQLITE_DB` | SQLite veritabanı dosyası |
-| `--read-only` | açık | Salt-okunur modu zorlar |
+| `--db YOL` | `$MCP_SQLITE_DB` (veya `$SQLITE_DB_PATH`) | SQLite veritabanı dosyası |
+| `--read-only` | açık | Salt-okunur modu zorlar (`MCP_SQLITE_READONLY=0` kapatır) |
 | `--allow-write` | kapalı | `INSERT/UPDATE/DELETE/CREATE/DROP/ALTER/REPLACE` izni verir |
-| `--max-rows N` | 200 | Sorgu başına satır sınırı |
+| `--max-rows N` | 200 | Sorgu başına sunucu geneli satır sınırı |
 
 ### Araçlar
 
@@ -252,11 +254,13 @@ MCP_SQLITE_DB = "C:\\veritabani\\dosyasi.sqlite"
 
 - Varsayılan olarak salt-okunur: veritabanı SQLite'ın `mode=ro` URI'si ile açılır.
 - İfade allow-list'i yalnızca `SELECT`, `WITH`, `EXPLAIN` ve `PRAGMA` kabul eder;
-  `DROP TABLE` veya `DELETE` reddedilir.
+  `DROP TABLE` veya `DELETE` reddedilir. `WITH` ile başlayıp `INSERT`, `UPDATE`,
+  `DELETE` veya `REPLACE` ile biten ifadeler de reddedilir.
 - Çağrı başına tek ifade: çok ifadeli SQL ve yorumla gizlenmiş ikinci ifadeler
   SQLite'a ulaşmadan reddedilir.
 - Sonuçlar `--max-rows` ile sınırlanır (varsayılan 200) ve sınır aşılırsa
-  `truncated: true` döner.
+  `truncated: true` döner. Çağrı başına `max_rows` argümanı sınırı düşürebilir,
+  sunucu sınırının üzerine çıkaramaz.
 - Hatalar isteği düşürmez, yapılandırılmış veri olarak döner:
   `{"error": ..., "error_type": ...}`.
 
@@ -264,7 +268,7 @@ MCP_SQLITE_DB = "C:\\veritabani\\dosyasi.sqlite"
 
 ```bash
 uv sync
-uv run pytest -q                # 14 test
+uv run pytest -q                # 27 test
 uv run python examples/demo.py  # uçtan uca stdio smoke testi
 ```
 

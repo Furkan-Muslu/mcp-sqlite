@@ -136,3 +136,42 @@ def test_explain_query_plan(sample_db: Path) -> None:
     rows = cur.fetchall()
     conn.close()
     assert rows
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH x AS (SELECT 1) DELETE FROM customers",
+        "WITH a AS (SELECT 1), b AS (SELECT 2) UPDATE customers SET name = 'x'",
+        "WITH x AS (SELECT 1) INSERT INTO customers (name) SELECT 'x'",
+        "WITH x AS MATERIALIZED (SELECT 1) DELETE FROM customers",
+    ],
+)
+def test_with_statement_cannot_hide_a_write(sql: str) -> None:
+    with pytest.raises(db.QueryError):
+        db.validate_sql(sql, allow_write=False)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "WITH a AS (SELECT 1), b AS (SELECT 2) SELECT * FROM a, b",
+        "WITH x AS (SELECT 1) SELECT update FROM x",
+        "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 5) SELECT * FROM c",
+    ],
+)
+def test_with_statement_reads_are_allowed(sql: str) -> None:
+    assert db.validate_sql(sql, allow_write=False)
+
+
+def test_connect_handles_paths_with_spaces(tmp_path: Path) -> None:
+    path = tmp_path / "my shop.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE t (x INTEGER)")
+    conn.commit()
+    conn.close()
+
+    ro = db.connect(path)
+    assert ro.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
+    ro.close()

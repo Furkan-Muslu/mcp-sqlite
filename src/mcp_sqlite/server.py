@@ -16,7 +16,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from . import db as _db
+from . import __version__, db as _db
 
 SERVER_NAME = "mcp-sqlite"
 DEFAULT_MAX_ROWS = 200
@@ -41,15 +41,18 @@ def create_server(
     if read_only is None:
         read_only = os.environ.get("MCP_SQLITE_READONLY", "1").lower() not in ("0", "false", "no")
 
+    server_max_rows = max(1, int(max_rows))
+
+    mode_text = "Read-only" if read_only else "Read/write"
     server = MCPServer(
         name=SERVER_NAME,
         instructions=(
-            "Read-only SQLite access. Use list_tables and describe_table to learn the "
-            "schema before writing SQL, then run read-only SELECT/WITH/EXPLAIN queries "
-            "with the query tool. Results are capped at "
-            f"{max_rows} rows per call."
+            f"{mode_text} SQLite access. Use list_tables and describe_table to learn the "
+            "schema before writing SQL, then run SELECT/WITH/EXPLAIN queries with the "
+            "query tool. Results are capped at "
+            f"{server_max_rows} rows per call."
         ),
-        version="0.1.0",
+        version=__version__,
     )
 
     def _conn() -> sqlite3.Connection:
@@ -86,11 +89,12 @@ def create_server(
     @server.tool()
     def sample_rows(table: str, limit: int = 10) -> dict[str, Any]:
         """Return the first N rows of a table or view."""
-        limit = max(1, min(int(limit), max_rows))
+        limit = max(1, min(int(limit), server_max_rows))
         try:
             conn = _conn()
             try:
-                _db.describe_table(conn, table)  # validates the table exists
+                if not _db.table_exists(conn, table):
+                    raise _db.QueryError(f"Unknown table or view: {table}")
                 result = _db.run_query(
                     conn,
                     f"SELECT * FROM {_db.quote_identifier(table)} LIMIT {limit}",
@@ -105,8 +109,9 @@ def create_server(
 
     @server.tool()
     def query(sql: str, max_rows: int = DEFAULT_MAX_ROWS) -> dict[str, Any]:
-        """Run a single read-only SQL statement (SELECT, WITH, EXPLAIN, PRAGMA)."""
-        capped = max(1, min(int(max_rows), max_rows))
+        """Run a single SQL statement (read-only mode allows SELECT, WITH, EXPLAIN, PRAGMA)."""
+        # Clamp the per-call request to the server-wide cap, never above it.
+        capped = max(1, min(int(max_rows), server_max_rows))
         try:
             conn = _conn()
             try:
@@ -119,9 +124,13 @@ def create_server(
 
     @server.tool()
     def explain_query(sql: str) -> dict[str, Any]:
-        """Return SQLite's query plan for a SELECT statement."""
+        """Return SQLite's query plan for a SELECT or WITH statement."""
         try:
             statement = _db.validate_sql(sql, allow_write=False)
+            if _db.first_keyword(statement) not in ("select", "with"):
+                raise _db.QueryError(
+                    "explain_query only accepts SELECT or WITH statements."
+                )
             conn = _conn()
             try:
                 cur = conn.execute(f"EXPLAIN QUERY PLAN {statement}")
