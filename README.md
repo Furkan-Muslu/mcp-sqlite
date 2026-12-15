@@ -7,6 +7,8 @@ inspect the schema, sample rows, run read-only SQL, and read query plans.
 The official SQLite reference server was archived, so this fills a small, real gap:
 a single-file, dependency-light server you can point at any `.sqlite` / `.db` file.
 
+![mcp-sqlite terminal demo](docs/demo.svg)
+
 ## Why this exists
 
 - **Read-only by default.** The database is opened with SQLite's own `mode=ro` URI,
