@@ -1,12 +1,9 @@
-"""mcp-sqlite — a read-only SQLite MCP server.
+"""SQLite MCP server with named databases and read-only access by default."""
 
-Exposes a SQLite database to MCP clients (Claude Desktop, Cursor, Perch, ...)
-as a small set of tools: inspect the schema, sample rows, run read-only SQL,
-and explain query plans.
-"""
+from importlib.metadata import version
 
-__version__ = "0.1.0"
+__version__ = version("mcp-sqlite-fm")
 
 from .server import create_server
 
-__all__ = ["create_server", "__version__"]
+__all__ = ["__version__", "create_server"]

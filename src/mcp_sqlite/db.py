@@ -1,30 +1,161 @@
-"""Low-level SQLite helpers.
-
-Everything here is deliberately small and dependency-free (stdlib sqlite3).
-The server opens the database in read-only mode by default; write access is
-opt-in and still guarded by a statement allow-list.
-"""
+"""SQLite validation, connections and bounded, JSON-safe query results."""
 
 from __future__ import annotations
 
+import base64
+import math
 import re
 import sqlite3
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
+from string import ascii_lowercase, ascii_uppercase
+from time import monotonic
 from typing import Any
 
-# Statements that are allowed when the server is in read-only mode.
 _READ_ONLY_PREFIXES = ("select", "with", "explain", "pragma")
-
-# Statements that are allowed when the server is in write mode.
 _WRITE_PREFIXES = ("insert", "update", "delete", "create", "drop", "alter", "replace")
+_DML = ("insert", "update", "delete", "replace")
 
-# A single statement, no trailing semicolon, no comments that could hide a second one.
-_SINGLE_STATEMENT = re.compile(r"^\s*(?P<sql>.+?)\s*;?\s*$", re.DOTALL)
+# These accept an object name or a check limit, never a setting to change.
+_METADATA_PRAGMAS = {
+    "table_info",
+    "table_xinfo",
+    "table_list",
+    "index_list",
+    "index_info",
+    "index_xinfo",
+    "foreign_key_list",
+    "foreign_key_check",
+    "quick_check",
+    "integrity_check",
+}
+_VALUE_PRAGMAS = {
+    "application_id",
+    "collation_list",
+    "compile_options",
+    "database_list",
+    "data_version",
+    "encoding",
+    "foreign_keys",
+    "freelist_count",
+    "function_list",
+    "journal_mode",
+    "module_list",
+    "page_count",
+    "page_size",
+    "pragma_list",
+    "query_only",
+    "schema_version",
+    "user_version",
+}
+
+# Quoted values, identifiers and comments are indivisible. Keep the original SQL
+# for SQLite: removing comments can accidentally join two distinct tokens.
+_TOKEN = re.compile(
+    r"""(?P<skip>\s+|--[^\n]*|/\*.*?(?:\*/|\Z))"""
+    r"""|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]"""
+    r"""|[\w$]+|.""",
+    re.DOTALL,
+)
 
 
 class QueryError(ValueError):
-    """Raised when a statement is rejected before it reaches SQLite."""
+    """Raised when a request is invalid."""
+
+
+class QueryTimeout(QueryError):
+    """SQLite exceeded the execution budget for this tool call."""
+
+
+_ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
+
+
+def _key(name: str) -> str:
+    # SQLite's built-in identifier comparison folds ASCII letters only.
+    return name.translate(_ASCII_LOWER)
+
+
+@dataclass(frozen=True)
+class TablePolicy:
+    allowed: frozenset[str] | None
+    denied: frozenset[str]
+
+    @classmethod
+    def build(cls, allow: Iterable[str] | None, deny: Iterable[str]) -> TablePolicy:
+        def names(items: Iterable[str]) -> frozenset[str]:
+            if isinstance(items, str):
+                items = [items]
+            result = frozenset(_key(item) for item in items)
+            if any(not name or "\0" in name for name in result):
+                raise QueryError("Table names must be non-empty.")
+            return result
+
+        return cls(None if allow is None else names(allow), names(deny))
+
+    @property
+    def restricted(self) -> bool:
+        return self.allowed is not None or bool(self.denied)
+
+    def permits(self, table: str) -> bool:
+        key = _key(table)
+        return key not in self.denied and (self.allowed is None or key in self.allowed)
+
+
+@contextmanager
+def guard(conn: sqlite3.Connection, policy: TablePolicy) -> Iterator[None]:
+    """Authorize reads after SQLite resolves names, joins, CTEs and views."""
+    if not policy.restricted:
+        yield
+        return
+
+    visible = {_key(t["name"]) for t in list_tables(conn) if policy.permits(t["name"])}
+
+    def authorize(
+        action: int,
+        arg1: str | None,
+        arg2: str | None,
+        schema: str | None,
+        source: str | None,
+    ) -> int:
+        if action == sqlite3.SQLITE_READ:
+            if arg1 is None or _key(arg1) not in visible:
+                return sqlite3.SQLITE_DENY
+        elif action not in (
+            sqlite3.SQLITE_SELECT,
+            sqlite3.SQLITE_FUNCTION,
+            sqlite3.SQLITE_RECURSIVE,
+        ):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(authorize)
+    try:
+        yield
+    except sqlite3.DatabaseError as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_AUTH:
+            raise QueryError("Table or operation is not available.") from exc
+        raise
+    finally:
+        conn.set_authorizer(None)
+
+
+@contextmanager
+def session(
+    path: Path, *, read_only: bool, timeout: float
+) -> Iterator[sqlite3.Connection]:
+    """Apply one SQLite execution budget to the whole tool, including metadata."""
+    deadline = monotonic() + timeout
+    with closing(connect(path, read_only=read_only, timeout=timeout)) as conn:
+        conn.set_progress_handler(lambda: monotonic() >= deadline, 1000)
+        try:
+            yield conn
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                raise QueryTimeout(f"Query exceeded {timeout:g} seconds.") from exc
+            raise
 
 
 @dataclass(frozen=True)
@@ -43,206 +174,108 @@ class QueryResult:
         }
 
 
-def _strip_sql_comments(sql: str) -> str:
-    """Remove -- line comments and /* */ block comments outside of strings."""
-    out: list[str] = []
-    i = 0
-    n = len(sql)
-    quote: str | None = None
-    while i < n:
-        ch = sql[i]
-        if quote:
-            out.append(ch)
-            if ch == quote:
-                if i + 1 < n and sql[i + 1] == quote:  # escaped quote
-                    out.append(sql[i + 1])
-                    i += 2
-                    continue
-                quote = None
-            i += 1
+def _top_level(sql: str) -> tuple[str, list[str]]:
+    """Keep only top-level tokens, so CTE bodies cannot affect the main verb."""
+    tokens: list[str] = []
+    depth = 0
+    end = None
+    for match in _TOKEN.finditer(sql):
+        if match.lastgroup == "skip":
             continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            while i < n and sql[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
-                i += 1
-            i += 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+        if end is not None:
+            raise QueryError("Only a single SQL statement is allowed per call.")
+        token = match.group()
+        if token == ";":
+            end = match.start()
+        elif token == "(":
+            if depth == 0:
+                tokens.append(token)
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth < 0:
+                raise QueryError("Unbalanced parentheses.")
+            if depth == 0:
+                tokens.append(token)
+        elif depth == 0:
+            tokens.append(token.lower())
+    if depth:
+        raise QueryError("Unbalanced parentheses.")
+    if not tokens:
+        raise QueryError("SQL statement is empty.")
+    return sql[:end].strip(), tokens
 
 
 def first_keyword(sql: str) -> str:
-    """Return the leading SQL keyword, ignoring comments and leading parentheses."""
-    cleaned = _strip_sql_comments(sql).strip().lstrip("(")
-    match = re.match(r"[A-Za-z]+", cleaned)
-    return match.group(0).lower() if match else ""
-
-# Statements that modify data or schema, used to catch writes hidden behind WITH.
-_WRITE_KEYWORDS = ("insert", "update", "delete", "replace", "create", "drop", "alter")
+    """Return the leading keyword, ignoring comments."""
+    return next(
+        (m.group().lower() for m in _TOKEN.finditer(sql) if not m.lastgroup), ""
+    )
 
 
-def _skip_ws(text: str, i: int) -> int:
-    while i < len(text) and text[i].isspace():
-        i += 1
-    return i
+def _validate_pragma(tokens: list[str]) -> None:
+    # PRAGMA settings can take effect even during statement preparation.
+    # Skip PRAGMA and the optional schema qualifier.
+    tokens = tokens[3:] if tokens[2:3] == ["."] else tokens[1:]
+    if tokens:
+        name = tokens[0].strip("'\"`[]")
+        if name in _METADATA_PRAGMAS or (name in _VALUE_PRAGMAS and len(tokens) == 1):
+            return
+    raise QueryError("Only read-only metadata PRAGMAs are allowed.")
 
 
-def _skip_balanced(text: str, i: int) -> int:
-    """Given text[i] == '(', return the index just after its matching ')'."""
-    depth = 0
-    while i < len(text):
-        if text[i] == "(":
-            depth += 1
-        elif text[i] == ")":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return len(text)
+def _parse_sql(sql: str, *, allow_write: bool) -> tuple[str, str]:
+    statement, tokens = _top_level(sql)
+    keyword = tokens[0]
+    allowed = _READ_ONLY_PREFIXES + (_WRITE_PREFIXES if allow_write else ())
+    if keyword not in allowed:
+        mode = "read/write" if allow_write else "read-only"
+        raise QueryError(
+            f"Statement '{keyword}' is not allowed in {mode} mode. "
+            f"Allowed: {', '.join(sorted(allowed))}."
+        )
 
-
-def _with_contains_write(sql: str) -> bool:
-    """True when a WITH statement's main statement is data-modifying.
-
-    Walks the CTE definitions properly (name, optional column list, AS,
-    optional MATERIALIZED, parenthesised body, comma) and inspects only the
-    statement that follows them, so a column named like a keyword does not
-    trigger a false positive.
-    """
-    cleaned = _strip_sql_comments(sql)
-    # Strip string literals so keywords inside them do not count.
-    cleaned = re.sub(r"'(?:''|[^'])*'", "''", cleaned)
-
-    i = _skip_ws(cleaned, 0)
-    # Skip the leading WITH keyword.
-    match = re.match(r"with\b", cleaned[i:], re.IGNORECASE)
-    if not match:
-        return False
-    i = _skip_ws(cleaned, i + match.end())
-    # WITH RECURSIVE
-    match = re.match(r"recursive\b", cleaned[i:], re.IGNORECASE)
-    if match:
-        i = _skip_ws(cleaned, i + match.end())
-
-    while i < len(cleaned):
-        # CTE name (quoted or bare)
-        if cleaned[i] in ('"', "`", "["):
-            closer = {"[": "]"}.get(cleaned[i], cleaned[i])
-            end = cleaned.find(closer, i + 1)
-            i = len(cleaned) if end == -1 else end + 1
-        else:
-            match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", cleaned[i:])
-            if not match:
-                break
-            i += match.end()
-        i = _skip_ws(cleaned, i)
-        # Optional column list
-        if i < len(cleaned) and cleaned[i] == "(":
-            i = _skip_ws(cleaned, _skip_balanced(cleaned, i))
-        # AS [NOT] MATERIALIZED
-        match = re.match(r"as\b", cleaned[i:], re.IGNORECASE)
-        if not match:
-            break
-        i = _skip_ws(cleaned, i + match.end())
-        match = re.match(r"(?:not\s+)?materialized\b", cleaned[i:], re.IGNORECASE)
-        if match:
-            i = _skip_ws(cleaned, i + match.end())
-        # CTE body
-        if i < len(cleaned) and cleaned[i] == "(":
-            i = _skip_ws(cleaned, _skip_balanced(cleaned, i))
-        # Another CTE follows after a comma; otherwise the main statement starts.
-        if i < len(cleaned) and cleaned[i] == ",":
-            i = _skip_ws(cleaned, i + 1)
-            continue
-        break
-
-    match = re.match(r"[A-Za-z]+", cleaned[i:])
-    return bool(match and match.group(0).lower() in _WRITE_KEYWORDS)
-
-
-def _has_multiple_statements(sql: str) -> bool:
-    """True when a semicolon separates two non-empty statements."""
-    cleaned = _strip_sql_comments(sql).strip()
-    if not cleaned.endswith(";"):
-        cleaned += ";"
-    # Split on semicolons that are not inside string literals.
-    parts: list[str] = []
-    buf: list[str] = []
-    quote: str | None = None
-    i = 0
-    while i < len(cleaned):
-        ch = cleaned[i]
-        if quote:
-            buf.append(ch)
-            if ch == quote:
-                if i + 1 < len(cleaned) and cleaned[i + 1] == quote:
-                    buf.append(cleaned[i + 1])
-                    i += 2
-                    continue
-                quote = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == ";":
-            parts.append("".join(buf))
-            buf = []
-            i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    parts.append("".join(buf))
-    return len([p for p in parts if p.strip()]) > 1
+    if keyword == "explain":
+        tokens = tokens[3:] if tokens[1:3] == ["query", "plan"] else tokens[1:]
+        if not tokens or tokens[0] not in allowed or tokens[0] == "explain":
+            raise QueryError("EXPLAIN requires an allowed SQL statement.")
+    verb = tokens[0]
+    if verb == "pragma":
+        _validate_pragma(tokens)
+    elif verb == "with":
+        # Each CTE ends in ')'. A column list is followed by AS and another
+        # CTE is introduced by a comma; neither is the main statement.
+        verb = next(
+            (b for a, b in pairwise(tokens) if a == ")" and b not in (",", "as")),
+            "",
+        )
+        if verb not in ("select", "values") and not (allow_write and verb in _DML):
+            raise QueryError("WITH requires a permitted main statement.")
+    return statement, "explain" if keyword == "explain" else verb
 
 
 def validate_sql(sql: str, *, allow_write: bool = False) -> str:
-    """Validate a single SQL statement and return it without a trailing semicolon."""
-    if not sql or not sql.strip():
-        raise QueryError("SQL statement is empty.")
-    if _has_multiple_statements(sql):
-        raise QueryError("Only a single SQL statement is allowed per call.")
-    keyword = first_keyword(sql)
-    allowed = _READ_ONLY_PREFIXES + (_WRITE_PREFIXES if allow_write else ())
-    if keyword not in allowed:
-        mode = "read-only" if not allow_write else "read/write"
-        raise QueryError(
-            f"Statement '{keyword or '?'}' is not allowed in {mode} mode. "
-            f"Allowed: {', '.join(sorted(set(allowed)))}."
-        )
-    if keyword == "with" and not allow_write and _with_contains_write(sql):
-        raise QueryError(
-            "WITH statements may only read in read-only mode; "
-            "data-modifying statements are not allowed."
-        )
-    match = _SINGLE_STATEMENT.match(sql)
-    assert match is not None
-    return match.group("sql").strip()
+    """Validate one SQL statement and remove its optional closing semicolon."""
+    return _parse_sql(sql, allow_write=allow_write)[0]
 
 
-def connect(db_path: str | Path, *, read_only: bool = True) -> sqlite3.Connection:
-    """Open a SQLite connection. Read-only uses SQLite's own mode=ro URI."""
+def connect(
+    db_path: str | Path, *, read_only: bool = True, timeout: float = 5.0
+) -> sqlite3.Connection:
+    """Open an existing file, with SQLite enforcing the access mode."""
     path = Path(db_path).expanduser().resolve()
-    if not path.exists():
+    if not path.is_file():
         raise QueryError(f"Database file not found: {path}")
-    if read_only:
-        # as_uri() percent-encodes spaces and special characters correctly.
-        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, check_same_thread=False)
-    else:
-        conn = sqlite3.connect(str(path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+    mode = "ro" if read_only else "rw"
+    conn = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=timeout)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        if read_only:
+            conn.execute("PRAGMA query_only = ON")
+    except sqlite3.Error:
+        conn.close()
+        raise
     return conn
 
 
@@ -253,24 +286,67 @@ def quote_identifier(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+_USER_OBJECTS = (
+    "FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*'"
+)
+
+
 def list_tables(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    cur = conn.execute(
-        "SELECT name, type FROM sqlite_master "
-        "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' "
-        "ORDER BY type, name"
-    )
-    return [{"name": r["name"], "type": r["type"]} for r in cur.fetchall()]
+    cur = conn.execute(f"SELECT name, type {_USER_OBJECTS} ORDER BY type, name")
+    return [dict(row) for row in cur]
+
+
+def visible_tables(
+    conn: sqlite3.Connection, policy: TablePolicy, table: str | None = None
+) -> list[dict[str, Any]]:
+    if table is None:
+        tables = [t for t in list_tables(conn) if policy.permits(t["name"])]
+    else:
+        row = conn.execute(
+            f"SELECT name, type {_USER_OBJECTS} AND name = ? COLLATE NOCASE", (table,)
+        ).fetchone()
+        tables = [dict(row)] if row and policy.permits(row["name"]) else []
+    if policy.restricted and any(item["type"] == "view" for item in tables):
+        # A publicly named view may depend on a private table. Only prepare it;
+        # don't read any rows or rely on parsing the view definition.
+        with guard(conn, policy):
+            for item in tables.copy():
+                if item["type"] != "view":
+                    continue
+                try:
+                    conn.execute(
+                        f"SELECT * FROM {quote_identifier(item['name'])} LIMIT 0"
+                    )
+                except sqlite3.DatabaseError as exc:
+                    if (
+                        getattr(exc, "sqlite_errorcode", None)
+                        == sqlite3.SQLITE_INTERRUPT
+                    ):
+                        raise
+                    tables.remove(item)
+    if table is not None and not tables:
+        raise QueryError(f"Unknown table or view: {table}")
+    return tables
 
 
 def table_exists(conn: sqlite3.Connection, table: str) -> bool:
-    """True when a table or view with this exact name exists (no table scan)."""
-    return table in {t["name"] for t in list_tables(conn)}
+    """Match SQLite's case-insensitive identifier lookup without fetching the schema."""
+    cur = conn.execute(
+        f"SELECT 1 {_USER_OBJECTS} AND name = ? COLLATE NOCASE", (table,)
+    )
+    return cur.fetchone() is not None
 
 
-def describe_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
-    if not table_exists(conn, table):
+def describe_table(
+    conn: sqlite3.Connection, table: str, *, policy: TablePolicy | None = None
+) -> dict[str, Any]:
+    if policy is not None:
+        visible_tables(conn, policy, table)
+    elif not table_exists(conn, table):
         raise QueryError(f"Unknown table or view: {table}")
-    cur = conn.execute(f"PRAGMA table_info({quote_identifier(table)})")
+    name = quote_identifier(table)
+    # table_info omits generated columns that appear in SELECT *.
+    cur = conn.execute(f"PRAGMA table_xinfo({name})")
     columns = [
         {
             "name": r["name"],
@@ -279,12 +355,105 @@ def describe_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
             "default": r["dflt_value"],
             "primary_key": bool(r["pk"]),
         }
-        for r in cur.fetchall()
+        for r in cur
+        if r["hidden"] != 1
     ]
-    row_count = conn.execute(
-        f"SELECT COUNT(*) AS n FROM {quote_identifier(table)}"
-    ).fetchone()["n"]
+    with guard(conn, policy) if policy is not None else nullcontext():
+        row_count = conn.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
     return {"table": table, "columns": columns, "row_count": row_count}
+
+
+def list_indexes(
+    conn: sqlite3.Connection, tables: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Return index keys in declaration order, including expression slots."""
+    indexes = []
+    for table in tables:
+        name = table["name"]
+        for index in conn.execute(f"PRAGMA index_list({quote_identifier(name)})"):
+            keys = conn.execute(
+                f"PRAGMA index_xinfo({quote_identifier(index['name'])})"
+            )
+            indexes.append(
+                {
+                    "table": name,
+                    "name": index["name"],
+                    "unique": bool(index["unique"]),
+                    "partial": bool(index["partial"]),
+                    "origin": index["origin"],
+                    "columns": [
+                        {
+                            "name": key["name"],
+                            "descending": bool(key["desc"]),
+                            "collation": key["coll"],
+                            "expression": key["cid"] == -2,
+                        }
+                        for key in keys
+                        if key["key"]
+                    ],
+                }
+            )
+    return indexes
+
+
+def list_relationships(
+    conn: sqlite3.Connection, tables: list[dict[str, Any]], policy: TablePolicy
+) -> list[dict[str, Any]]:
+    """Group the component columns of each outgoing foreign key."""
+    relationships = []
+    for table in tables:
+        name = table["name"]
+        groups: dict[int, dict[str, Any]] = {}
+        for fk in conn.execute(f"PRAGMA foreign_key_list({quote_identifier(name)})"):
+            if not policy.permits(fk["table"]):
+                continue
+            relationship = groups.setdefault(
+                fk["id"],
+                {
+                    "table": name,
+                    "id": fk["id"],
+                    "references": fk["table"],
+                    "on_update": fk["on_update"],
+                    "on_delete": fk["on_delete"],
+                    "columns": [],
+                },
+            )
+            relationship["columns"].append({"from": fk["from"], "to": fk["to"]})
+        relationships.extend(groups.values())
+    return relationships
+
+
+def database_stats(
+    conn: sqlite3.Connection, tables: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Report logical file size and visible object counts without scanning data."""
+    pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    size = conn.execute("PRAGMA page_size").fetchone()[0]
+    free = conn.execute("PRAGMA freelist_count").fetchone()[0]
+    names = {_key(t["name"]) for t in tables}
+    indexes = conn.execute("SELECT tbl_name FROM sqlite_master WHERE type='index'")
+    return {
+        "size_bytes": pages * size,
+        "page_size": size,
+        "page_count": pages,
+        "free_bytes": free * size,
+        "journal_mode": conn.execute("PRAGMA journal_mode").fetchone()[0],
+        "table_count": sum(t["type"] == "table" for t in tables),
+        "view_count": sum(t["type"] == "view" for t in tables),
+        "index_count": sum(_key(row[0]) in names for row in indexes),
+    }
+
+
+SqlValue = str | int | float | bool | None
+Parameters = list[SqlValue] | dict[str, SqlValue]
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, bytes):
+        return {"base64": base64.b64encode(value).decode("ascii")}
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value
 
 
 def run_query(
@@ -293,14 +462,33 @@ def run_query(
     *,
     allow_write: bool = False,
     max_rows: int = 200,
+    params: Parameters | None = None,
 ) -> QueryResult:
-    statement = validate_sql(sql, allow_write=allow_write)
-    cur = conn.execute(statement)
-    if cur.description is None:
-        conn.commit()
-        return QueryResult(columns=[], rows=[], row_count=max(cur.rowcount, 0), truncated=False)
-    columns = [d[0] for d in cur.description]
-    fetched = cur.fetchmany(max_rows + 1)
-    truncated = len(fetched) > max_rows
-    rows = [list(r) for r in fetched[:max_rows]]
-    return QueryResult(columns=columns, rows=rows, row_count=len(rows), truncated=truncated)
+    if max_rows < 1:
+        raise QueryError("max_rows must be positive.")
+    statement, verb = _parse_sql(sql, allow_write=allow_write)
+    # sqlite3 does not implicitly begin a transaction for WITH-prefixed writes.
+    # Finalize even a truncated RETURNING cursor before committing the changes.
+    own_transaction = verb in _WRITE_PREFIXES and not conn.in_transaction
+    with conn if own_transaction else nullcontext():
+        if own_transaction:
+            conn.execute("BEGIN")
+        with closing(
+            conn.execute(statement, params if params is not None else ())
+        ) as cur:
+            if cur.description is None:
+                count = (
+                    conn.execute("SELECT changes()").fetchone()[0]
+                    if verb in _DML
+                    else 0
+                )
+                return QueryResult(
+                    columns=[], rows=[], row_count=count, truncated=False
+                )
+            columns = [d[0] for d in cur.description]
+            rows = []
+            for row in cur:
+                if len(rows) == max_rows:
+                    return QueryResult(columns, rows, len(rows), truncated=True)
+                rows.append([_json_value(value) for value in row])
+            return QueryResult(columns, rows, len(rows), truncated=False)

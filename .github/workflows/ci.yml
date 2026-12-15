@@ -16,6 +16,6 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync
-      - run: uv run pytest -q
-      - run: uv run python examples/demo.py
+      - run: uv sync --locked
+      - run: uv run --locked pytest -q
+      - run: uv run --locked python examples/demo.py

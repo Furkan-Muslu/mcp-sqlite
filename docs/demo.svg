@@ -38,9 +38,10 @@
   <line x1="34" y1="70" x2="946" y2="70" stroke="#232b36"/>
 
   <g class="mono txt">
-    <text x="62" y="104"><tspan class="prompt">$ </tspan><tspan class="cmd">uv run mcp-sqlite --db shop.sqlite</tspan></text>
+    <text x="62" y="104"><tspan class="prompt">$ </tspan><tspan class="cmd">uv run python examples/demo.py</tspan></text>
 
-    <text x="62" y="132"><tspan class="dim">tools: </tspan><tspan class="str">['list_tables', 'describe_table', 'sample_rows', 'query', 'explain_query']</tspan></text>
+    <text x="62" y="128"><tspan class="dim">tools: </tspan><tspan class="str">list_databases, list_tables, describe_table, list_indexes, list_relationships,</tspan></text>
+    <text x="114" y="145"><tspan class="str">database_stats, sample_rows, query, explain_query</tspan></text>
 
     <text x="62" y="168"><tspan class="prompt">✓ </tspan><tspan class="key">list_tables</tspan></text>
     <text x="62" y="192"><tspan class="dim">  { "count": </tspan><tspan class="num">1</tspan><tspan class="dim">, "tables": [</tspan><tspan class="str">{"name": "customers", "type": "table"}</tspan><tspan class="dim">] }</tspan></text>
@@ -52,10 +53,10 @@
     <text x="62" y="312"><tspan class="dim">  { "columns": [</tspan><tspan class="str">"city"</tspan><tspan class="dim">,</tspan><tspan class="str">"n"</tspan><tspan class="dim">], "rows": [[</tspan><tspan class="str">"Ankara"</tspan><tspan class="dim">,</tspan><tspan class="num">1</tspan><tspan class="dim">],[</tspan><tspan class="str">"Istanbul"</tspan><tspan class="dim">,</tspan><tspan class="num">1</tspan><tspan class="dim">]], "row_count": </tspan><tspan class="num">2</tspan><tspan class="dim"> }</tspan></text>
 
     <text x="62" y="348"><tspan class="prompt">✓ </tspan><tspan class="key">explain_query</tspan><tspan class="dim"> {"sql": </tspan><tspan class="str">"SELECT * FROM customers WHERE city = 'Ankara'"</tspan><tspan class="dim">}</tspan></text>
-    <text x="62" y="372"><tspan class="dim">  { "plan": [</tspan><tspan class="str">"SCAN customers"</tspan><tspan class="dim">] }</tspan></text>
+    <text x="62" y="372"><tspan class="dim">  { "plan": [</tspan><tspan class="str">"SEARCH customers USING INDEX by_city (city=?)"</tspan><tspan class="dim">] }</tspan></text>
 
     <text x="62" y="408"><tspan class="prompt">✓ </tspan><tspan class="key">sample_rows</tspan><tspan class="dim"> {"table": </tspan><tspan class="str">"customers"</tspan><tspan class="dim">, "limit": </tspan><tspan class="num">1</tspan><tspan class="dim">}</tspan></text>
-    <text x="62" y="432"><tspan class="ok">  { "rows": [[1, "Ayse", "Istanbul"]], "row_count": 1, "truncated": false }</tspan></text>
+    <text x="62" y="432"><tspan class="ok">  { "rows": [[1, "Ayse", "Istanbul"]], "row_count": 1, "truncated": true }</tspan></text>
   </g>
 
   <rect x="700" y="418" width="212" height="34" rx="17" fill="#132018" stroke="#2b5a3d"/>

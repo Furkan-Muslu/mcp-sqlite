@@ -1,22 +1,32 @@
 [project]
-name = "mcp-sqlite"
-version = "0.1.0"
-description = "Read-only SQLite MCP server: schema inspection, sampling, and safe SQL queries"
+name = "mcp-sqlite-fm"
+version = "0.2.1"
+description = "SQLite MCP server for schema inspection, sampling and SQL queries, read-only by default"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
-    { name = "FURKAN", email = "furkan@localhost" }
+    { name = "Furkan Muslu" }
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "mcp>=2.3.0",
+    "mcp>=2.3.0,<3",
 ]
 
 [project.scripts]
 mcp-sqlite = "mcp_sqlite.server:main"
+mcp-sqlite-fm = "mcp_sqlite.server:main"
+
+[project.urls]
+Repository = "https://github.com/Furkan-Muslu/mcp-sqlite"
+Issues = "https://github.com/Furkan-Muslu/mcp-sqlite/issues"
 
 [build-system]
 requires = ["uv_build>=0.13.14,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mcp_sqlite"
 
 [dependency-groups]
 dev = [

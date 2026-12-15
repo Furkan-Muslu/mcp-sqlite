@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -157,12 +158,13 @@ def test_with_statement_cannot_hide_a_write(sql: str) -> None:
     [
         "WITH x AS (SELECT 1) SELECT * FROM x",
         "WITH a AS (SELECT 1), b AS (SELECT 2) SELECT * FROM a, b",
-        "WITH x AS (SELECT 1) SELECT update FROM x",
+        'WITH x AS (SELECT 1 AS "update") SELECT "update" FROM x',
         "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 5) SELECT * FROM c",
     ],
 )
-def test_with_statement_reads_are_allowed(sql: str) -> None:
-    assert db.validate_sql(sql, allow_write=False)
+def test_with_statement_reads_are_allowed(sample_db: Path, sql: str) -> None:
+    with closing(db.connect(sample_db)) as conn:
+        assert db.run_query(conn, sql).rows
 
 
 def test_connect_handles_paths_with_spaces(tmp_path: Path) -> None:
@@ -175,3 +177,80 @@ def test_connect_handles_paths_with_spaces(tmp_path: Path) -> None:
     ro = db.connect(path)
     assert ro.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
     ro.close()
+
+
+def test_returning_persists_all_changes_when_output_is_capped(sample_db: Path) -> None:
+    with closing(db.connect(sample_db, read_only=False)) as conn:
+        result = db.run_query(
+            conn,
+            "UPDATE customers SET city = 'Izmir' RETURNING id",
+            allow_write=True,
+            max_rows=1,
+        )
+        assert result.truncated and result.row_count == 1
+    with closing(db.connect(sample_db)) as conn:
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM customers WHERE city='Izmir'"
+            ).fetchone()[0]
+            == 3
+        )
+
+
+def test_cte_write_reports_actual_changes(sample_db: Path) -> None:
+    with closing(db.connect(sample_db, read_only=False)) as conn:
+        result = db.run_query(
+            conn,
+            "WITH ids AS (SELECT id FROM customers WHERE id < 3) "
+            "UPDATE customers SET city='Izmir' WHERE id IN ids",
+            allow_write=True,
+        )
+        assert result.row_count == 2
+
+
+def test_failed_write_rolls_back_and_enforces_foreign_keys(sample_db: Path) -> None:
+    with closing(db.connect(sample_db, read_only=False)) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.run_query(conn, "DELETE FROM customers", allow_write=True)
+        assert not conn.in_transaction
+        assert db.run_query(conn, "SELECT count(*) FROM customers").rows == [[3]]
+
+
+def test_quoted_identifiers_and_comments(sample_db: Path) -> None:
+    with closing(db.connect(sample_db)) as conn:
+        result = db.run_query(
+            conn,
+            'WITH/* comment */"ş""op"([x;)]) AS NOT MATERIALIZED '
+            "(SELECT 'it''s; ok') SELECT [x;)] FROM \"ş\"\"op\"; -- end",
+        )
+        assert result.rows == [["it's; ok"]]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "PRAGMA foreign_keys = OFF",
+        "PRAGMA main.user_version(3)",
+        "EXPLAIN PRAGMA journal_mode = WAL",
+    ],
+)
+def test_pragma_settings_rejected_in_both_modes(sql: str) -> None:
+    for write in (False, True):
+        with pytest.raises(db.QueryError, match="PRAGMA"):
+            db.validate_sql(sql, allow_write=write)
+
+
+def test_metadata_pragmas_and_read_only_connection(sample_db: Path) -> None:
+    with closing(db.connect(sample_db)) as conn:
+        assert db.run_query(conn, "PRAGMA main.table_info(customers)").row_count == 3
+        assert db.run_query(conn, "PRAGMA query_only").rows == [[1]]
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("UPDATE customers SET city = 'Izmir'")
+
+
+def test_schema_includes_generated_columns_and_sqlite_prefix(sample_db: Path) -> None:
+    with closing(db.connect(sample_db, read_only=False)) as conn:
+        conn.execute('CREATE TABLE sqliteData (n INT, "twice" INT AS (n*2))')
+        assert "sqliteData" in {t["name"] for t in db.list_tables(conn)}
+        columns = db.describe_table(conn, "SQLITEDATA")["columns"]
+        assert [col["name"] for col in columns] == ["n", "twice"]
