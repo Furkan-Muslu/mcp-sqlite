@@ -1,4 +1,4 @@
-# mcp-sqlite
+﻿# mcp-sqlite
 
 A read-only [MCP](https://modelcontextprotocol.io) server that gives any MCP client
 (Claude Desktop, Cursor, Perch Terminal, ...) safe access to a SQLite database:
@@ -24,7 +24,7 @@ a single-file, dependency-light server you can point at any `.sqlite` / `.db` fi
 ## Install
 
 ```bash
-git clone https://github.com/<you>/mcp-sqlite.git
+git clone https://github.com/Furkan-Muslu/mcp-sqlite.git
 cd mcp-sqlite
 uv sync
 ```

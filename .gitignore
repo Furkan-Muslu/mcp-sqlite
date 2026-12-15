@@ -8,3 +8,8 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Test caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
