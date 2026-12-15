@@ -9,6 +9,8 @@ a single-file, dependency-light server you can point at any `.sqlite` / `.db` fi
 
 ![mcp-sqlite terminal demo](docs/demo.svg)
 
+> Türkçe kullanım kılavuzu: [aşağıda](#türkçe-kullanım)
+
 ## Why this exists
 
 - **Read-only by default.** The database is opened with SQLite's own `mode=ro` URI,
@@ -118,6 +120,102 @@ src/mcp_sqlite/
   server.py   # MCPServer tool definitions + CLI
 tests/        # unit tests (db) and server tests
 examples/     # stdio smoke test
+```
+
+## Türkçe Kullanım
+
+Bu sunucu, bir SQLite veritabanını MCP istemcilerine (Claude Desktop, Cursor,
+Perch Terminal, ...) güvenle açar: şemayı incele, örnek satırlara bak, salt-okunur
+SQL çalıştır ve sorgu planını gör.
+
+### Ne işe yarar?
+
+SQL yazmadan kendi veritabanına doğal dille soru sormanı sağlar. Asistan önce
+tabloları ve kolonları öğrenir, sonra SQL'i kendisi yazıp çalıştırır.
+
+### Kurulum
+
+Python 3.12+ gerekir.
+
+```bash
+git clone https://github.com/Furkan-Muslu/mcp-sqlite.git
+cd mcp-sqlite
+uv sync
+```
+
+### Çalıştırma
+
+```bash
+uv run mcp-sqlite --db yol/veritabani.sqlite
+```
+
+Ya da ortam değişkenini ayarlayıp `--db` bayrağını atla:
+
+```powershell
+$env:MCP_SQLITE_DB="C:\yol\veritabani.sqlite"
+uv run mcp-sqlite
+```
+
+```bash
+export MCP_SQLITE_DB=/yol/veritabani.sqlite
+uv run mcp-sqlite
+```
+
+### İstemci ayarı
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "sqlite": {
+      "command": "uv",
+      "args": ["run", "--directory", "/mcp-sqlite/kopyasinin/tam/yolu", "mcp-sqlite", "--db", "/veritabani/dosyasinin/tam/yolu.sqlite"]
+    }
+  }
+}
+```
+
+Perch Terminal: aynı command/args değerlerini Settings içinde bir stdio MCP sunucusu
+olarak ekle.
+
+### Seçenekler
+
+| Bayrak | Varsayılan | Açıklama |
+| --- | --- | --- |
+| `--db YOL` | `$MCP_SQLITE_DB` | SQLite veritabanı dosyası |
+| `--read-only` | açık | Salt-okunur modu zorlar |
+| `--allow-write` | kapalı | `INSERT/UPDATE/DELETE/CREATE/DROP/ALTER/REPLACE` izni verir |
+| `--max-rows N` | 200 | Sorgu başına satır sınırı |
+
+### Araçlar
+
+| Araç | Ne yapar |
+| --- | --- |
+| `list_tables()` | Tablo ve view'ları listeler |
+| `describe_table(table)` | Kolonlar, tipler, null izni, primary key, satır sayısı |
+| `sample_rows(table, limit=10)` | Tablo veya view'un ilk N satırı |
+| `query(sql, max_rows=200)` | Tek bir salt-okunur SQL ifadesi çalıştırır |
+| `explain_query(sql)` | `EXPLAIN QUERY PLAN` çıktısını döndürür |
+
+### Güvenlik
+
+- Varsayılan olarak salt-okunur: veritabanı SQLite'ın `mode=ro` URI'si ile açılır.
+- İfade allow-list'i yalnızca `SELECT`, `WITH`, `EXPLAIN` ve `PRAGMA` kabul eder;
+  `DROP TABLE` veya `DELETE` reddedilir.
+- Çağrı başına tek ifade: çok ifadeli SQL ve yorumla gizlenmiş ikinci ifadeler
+  SQLite'a ulaşmadan reddedilir.
+- Sonuçlar `--max-rows` ile sınırlanır (varsayılan 200) ve sınır aşılırsa
+  `truncated: true` döner.
+- Hatalar isteği düşürmez, yapılandırılmış veri olarak döner:
+  `{"error": ..., "error_type": ...}`.
+
+### Geliştirme
+
+```bash
+uv sync
+uv run pytest -q                # 14 test
+uv run python examples/demo.py  # uçtan uca stdio smoke testi
 ```
 
 ## License
