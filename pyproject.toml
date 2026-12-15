@@ -1,0 +1,24 @@
+[project]
+name = "mcp-sqlite"
+version = "0.1.0"
+description = "Read-only SQLite MCP server: schema inspection, sampling, and safe SQL queries"
+readme = "README.md"
+authors = [
+    { name = "FURKAN", email = "furkan@localhost" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3.0",
+]
+
+[project.scripts]
+mcp-sqlite = "mcp_sqlite.server:main"
+
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
