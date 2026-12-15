@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="500" viewBox="0 0 980 500" role="img" aria-label="mcp-sqlite terminal demo: list_tables, describe_table, query, explain_query and a blocked write">
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="500" viewBox="0 0 980 500" role="img" aria-label="mcp-sqlite terminal demo: list_tables, describe_table, query and explain_query with verified results">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#11151c"/>
@@ -20,7 +20,7 @@
       .str { fill: #fbbf24; }
       .num { fill: #c4b5fd; }
       .dim { fill: #8b98a9; }
-      .err { fill: #fb7185; }
+      .ok { fill: #6ee7a8; }
     </style>
   </defs>
 
@@ -42,20 +42,20 @@
 
     <text x="62" y="132"><tspan class="dim">tools: </tspan><tspan class="str">['list_tables', 'describe_table', 'sample_rows', 'query', 'explain_query']</tspan></text>
 
-    <text x="62" y="168"><tspan class="prompt">› </tspan><tspan class="key">list_tables</tspan></text>
+    <text x="62" y="168"><tspan class="prompt">✓ </tspan><tspan class="key">list_tables</tspan></text>
     <text x="62" y="192"><tspan class="dim">  { "count": </tspan><tspan class="num">1</tspan><tspan class="dim">, "tables": [</tspan><tspan class="str">{"name": "customers", "type": "table"}</tspan><tspan class="dim">] }</tspan></text>
 
-    <text x="62" y="228"><tspan class="prompt">› </tspan><tspan class="key">describe_table</tspan><tspan class="dim"> {"table": </tspan><tspan class="str">"customers"</tspan><tspan class="dim">}</tspan></text>
+    <text x="62" y="228"><tspan class="prompt">✓ </tspan><tspan class="key">describe_table</tspan><tspan class="dim"> {"table": </tspan><tspan class="str">"customers"</tspan><tspan class="dim">}</tspan></text>
     <text x="62" y="252"><tspan class="dim">  { "columns": [</tspan><tspan class="str">id INTEGER pk</tspan><tspan class="dim">, </tspan><tspan class="str">name TEXT</tspan><tspan class="dim">, </tspan><tspan class="str">city TEXT</tspan><tspan class="dim">], "row_count": </tspan><tspan class="num">2</tspan><tspan class="dim"> }</tspan></text>
 
-    <text x="62" y="288"><tspan class="prompt">› </tspan><tspan class="key">query</tspan><tspan class="dim"> {"sql": </tspan><tspan class="str">"SELECT city, COUNT(*) AS n FROM customers GROUP BY city"</tspan><tspan class="dim">}</tspan></text>
+    <text x="62" y="288"><tspan class="prompt">✓ </tspan><tspan class="key">query</tspan><tspan class="dim"> {"sql": </tspan><tspan class="str">"SELECT city, COUNT(*) AS n FROM customers GROUP BY city"</tspan><tspan class="dim">}</tspan></text>
     <text x="62" y="312"><tspan class="dim">  { "columns": [</tspan><tspan class="str">"city"</tspan><tspan class="dim">,</tspan><tspan class="str">"n"</tspan><tspan class="dim">], "rows": [[</tspan><tspan class="str">"Ankara"</tspan><tspan class="dim">,</tspan><tspan class="num">1</tspan><tspan class="dim">],[</tspan><tspan class="str">"Istanbul"</tspan><tspan class="dim">,</tspan><tspan class="num">1</tspan><tspan class="dim">]], "row_count": </tspan><tspan class="num">2</tspan><tspan class="dim"> }</tspan></text>
 
-    <text x="62" y="348"><tspan class="prompt">› </tspan><tspan class="key">explain_query</tspan><tspan class="dim"> {"sql": </tspan><tspan class="str">"SELECT * FROM customers WHERE city = 'Ankara'"</tspan><tspan class="dim">}</tspan></text>
+    <text x="62" y="348"><tspan class="prompt">✓ </tspan><tspan class="key">explain_query</tspan><tspan class="dim"> {"sql": </tspan><tspan class="str">"SELECT * FROM customers WHERE city = 'Ankara'"</tspan><tspan class="dim">}</tspan></text>
     <text x="62" y="372"><tspan class="dim">  { "plan": [</tspan><tspan class="str">"SCAN customers"</tspan><tspan class="dim">] }</tspan></text>
 
-    <text x="62" y="408"><tspan class="prompt">› </tspan><tspan class="key">query</tspan><tspan class="dim"> {"sql": </tspan><tspan class="str">"DROP TABLE customers"</tspan><tspan class="dim">}</tspan></text>
-    <text x="62" y="432"><tspan class="err">  { "error": "Statement 'drop' is not allowed in read-only mode." }</tspan></text>
+    <text x="62" y="408"><tspan class="prompt">✓ </tspan><tspan class="key">sample_rows</tspan><tspan class="dim"> {"table": </tspan><tspan class="str">"customers"</tspan><tspan class="dim">, "limit": </tspan><tspan class="num">1</tspan><tspan class="dim">}</tspan></text>
+    <text x="62" y="432"><tspan class="ok">  { "rows": [[1, "Ayse", "Istanbul"]], "row_count": 1, "truncated": false }</tspan></text>
   </g>
 
   <rect x="700" y="418" width="212" height="34" rx="17" fill="#132018" stroke="#2b5a3d"/>
