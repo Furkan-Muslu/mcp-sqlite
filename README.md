@@ -1,7 +1,7 @@
 ﻿# mcp-sqlite
 
 A read-only [MCP](https://modelcontextprotocol.io) server that gives any MCP client
-(Claude Desktop, Cursor, Perch Terminal, ...) safe access to a SQLite database:
+(Claude Desktop, Codex Desktop, Cursor, Perch Terminal, ...) safe access to a SQLite database:
 inspect the schema, sample rows, run read-only SQL, and read query plans.
 
 The official SQLite reference server was archived, so this fills a small, real gap:
@@ -65,6 +65,31 @@ Claude Desktop (`claude_desktop_config.json`):
 
 Perch Terminal: add the same command/args as a stdio MCP server in Settings.
 
+Codex Desktop / Codex CLI (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.sqlite]
+command = "uv"
+args = ["run", "--directory", "C:\\absolute\\path\\to\\mcp-sqlite", "mcp-sqlite", "--db", "C:\\absolute\\path\\to\\database.sqlite"]
+
+# optional: pass the database path through an environment variable instead of --db
+[mcp_servers.sqlite.env]
+MCP_SQLITE_DB = "C:\\absolute\\path\\to\\database.sqlite"
+```
+
+With `MCP_SQLITE_DB` set, the `args` can drop `--db` and its value:
+
+```toml
+[mcp_servers.sqlite]
+command = "uv"
+args = ["run", "--directory", "C:\\absolute\\path\\to\\mcp-sqlite", "mcp-sqlite"]
+
+[mcp_servers.sqlite.env]
+MCP_SQLITE_DB = "C:\\absolute\\path\\to\\database.sqlite"
+```
+
+Restart Codex after editing `config.toml`; the server appears in its MCP tool list.
+
 ### Options
 
 | Flag | Default | Description |
@@ -124,7 +149,7 @@ examples/     # stdio smoke test
 
 ## Türkçe Kullanım
 
-Bu sunucu, bir SQLite veritabanını MCP istemcilerine (Claude Desktop, Cursor,
+Bu sunucu, bir SQLite veritabanını MCP istemcilerine (Claude Desktop, Codex Desktop, Cursor,
 Perch Terminal, ...) güvenle açar: şemayı incele, örnek satırlara bak, salt-okunur
 SQL çalıştır ve sorgu planını gör.
 
@@ -178,6 +203,31 @@ Claude Desktop (`claude_desktop_config.json`):
 
 Perch Terminal: aynı command/args değerlerini Settings içinde bir stdio MCP sunucusu
 olarak ekle.
+
+Codex Desktop / Codex CLI (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.sqlite]
+command = "uv"
+args = ["run", "--directory", "C:\\mcp-sqlite\\kopyası", "mcp-sqlite", "--db", "C:\\veritabani\\dosyasi.sqlite"]
+
+# isteğe bağlı: veritabanı yolunu --db yerine ortam değişkeniyle ver
+[mcp_servers.sqlite.env]
+MCP_SQLITE_DB = "C:\\veritabani\\dosyasi.sqlite"
+```
+
+`MCP_SQLITE_DB` ayarlıysa `args` içinden `--db` ve değeri çıkarılabilir:
+
+```toml
+[mcp_servers.sqlite]
+command = "uv"
+args = ["run", "--directory", "C:\\mcp-sqlite\\kopyası", "mcp-sqlite"]
+
+[mcp_servers.sqlite.env]
+MCP_SQLITE_DB = "C:\\veritabani\\dosyasi.sqlite"
+```
+
+`config.toml` düzenlendikten sonra Codex'i yeniden başlat; sunucu MCP araç listesinde görünür.
 
 ### Seçenekler
 
